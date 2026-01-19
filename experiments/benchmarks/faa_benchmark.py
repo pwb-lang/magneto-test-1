@@ -97,7 +97,7 @@ def load_faa_mappings(all_mappings_file):
     return source_to_main_target
 
 
-def run_benchmark(
+def run_benchmark_known_table(
     BENCHMARK="faa_aviation",
     DATASET="faa_aviation",
     ROOT="data/magneto_faa",
@@ -107,7 +107,7 @@ def run_benchmark(
     gpt_only=False,
 ):
     """
-    运行 FAA 航空数据集基准测试
+    Known Table 模式：已知表映射关系，只评估列匹配
     
     Args:
         BENCHMARK: 基准名称
@@ -234,8 +234,19 @@ def run_benchmark(
             print(f"Warning: {gt_file} 没有有效的 ground truth，跳过")
             continue
 
+        # 提取源数据库名称（PLM, ERP, MES, MRO）
+        source_database = source_table_base.split("_")[0].upper()
+        
+        # 提取纯净的表名（去掉数据库前缀用于表名上下文）
+        # 例如: plm_aircraft_item_master -> aircraft_item_master
+        source_table_pure = source_table_base.replace(f"{source_database.lower()}_", "")
+        # 例如: dossier_aircraft_dossier -> aircraft_dossier  
+        target_table_pure = target_table_name.replace("dossier_", "")
+
         print(f"源表: {source_table_base} ({df_source.shape[1]} 列, {df_source.shape[0]} 行)")
+        print(f"  → 表名上下文: {source_table_pure}")
         print(f"目标表: {target_table_name} ({df_target.shape[1]} 列, {df_target.shape[0]} 行)")
+        print(f"  → 表名上下文: {target_table_pure}")
         print(f"Ground Truth: {len(ground_truth)} 个匹配对\n")
 
         # 确定要运行的匹配器
@@ -249,9 +260,6 @@ def run_benchmark(
                     matchers = ["MagnetoFT", "MagnetoFTGPT"]
                 else:
                     matchers = ["MagnetoFT", "MagnetoFTGPT"]
-
-        # 提取源数据库名称（PLM, ERP, MES, MRO）
-        source_database = source_table_base.split("_")[0].upper()
 
         for matcher_name in matchers:
             print(f"\n运行匹配器: {matcher_name}")
@@ -271,7 +279,12 @@ def run_benchmark(
             matcher = get_matcher(matcher_name, embedding_model, MODE, llm_model)
 
             start_time = time.time()
-            matches = matcher.get_matches(df_source, df_target)
+            # 传递表名上下文
+            matches = matcher.get_matches(
+                df_source, df_target,
+                source_table_name=source_table_pure,
+                target_table_name=target_table_pure
+            )
             end_time = time.time()
             runtime = end_time - start_time
 
@@ -377,9 +390,259 @@ def run_benchmark(
             record_result(result_file, result)
 
     print(f"\n\n{'='*80}")
-    print(f"✅ FAA 基准测试完成！")
+    print(f"✅ FAA 基准测试完成（Known Table 模式）！")
     print(f"{'='*80}")
     print(f"结果已保存到: {result_file}")
+
+
+def run_benchmark_unknown_table(
+    BENCHMARK="faa_aviation",
+    DATASET="faa_aviation",
+    ROOT="data/magneto_faa",
+    MODE="header_values_default",
+    embedding_model="mpnet",
+    llm_model="ollama/llama3:8b",
+    gpt_only=False,
+):
+    """
+    Unknown Table 模式：未知表映射关系，每个源表匹配所有目标表
+    用于 GNN 训练和更真实的场景评估
+    
+    Args:
+        BENCHMARK: 基准名称
+        DATASET: 数据集名称
+        ROOT: 数据集根目录
+        MODE: 列编码模式
+        embedding_model: 嵌入模型名称
+        llm_model: LLM 模型名称
+        gpt_only: 是否仅运行 GPT 模式
+    """
+    
+    HEADER = [
+        "benchmark",
+        "dataset",
+        "source_database",
+        "source_table",
+        "target_table",
+        "ncols_src",
+        "ncols_tgt",
+        "nrows_src",
+        "nrows_tgt",
+        "has_groundtruth",  # 是否有真实匹配
+        "nmatches",  # ground truth数量（如果有）
+        "method",
+        "runtime",
+        "mrr",
+        "Recall@20",
+        "All_RecallAtSizeofGroundTruth",
+        "One2One_RecallAtSizeofGroundTruth",
+    ]
+    
+    results_dir = os.path.join(
+        project_path, "results", "benchmarks", BENCHMARK
+    )
+    safe_llm_model = llm_model.replace("/", "_").replace(":", "_")
+    safe_embedding_model = embedding_model.replace("/", "_").replace(":", "_").replace("\\", "_")
+    
+    # 添加 unknown_table 后缀
+    experiment_name = (
+        DATASET
+        + "-"
+        + safe_embedding_model
+        + "-"
+        + MODE
+        + "-"
+        + safe_llm_model
+        + "-unknown_table"
+    )
+    
+    results_dir = os.path.join(results_dir, experiment_name)
+    
+    if not os.path.exists(results_dir):
+        os.makedirs(results_dir)
+    
+    result_file = os.path.join(results_dir, experiment_name + ".csv")
+    print(f"结果文件: {result_file}")
+    
+    create_result_file(results_dir, result_file, HEADER)
+    
+    # 加载所有源表和目标表
+    studies_path = os.path.join(ROOT, "source-tables")
+    target_path = os.path.join(ROOT, "target-tables")
+    gt_path = os.path.join(ROOT, "ground-truth")
+    
+    # 加载 ground truth 用于评估（但不用于选择表对）
+    all_mappings_file = os.path.join(ROOT, "ground-truth", "_all_mappings.csv")
+    ground_truth_df = pd.read_csv(all_mappings_file)
+    
+    # 构建 ground truth 字典 {(source_table, target_table): [(src_col, tgt_col), ...]}
+    gt_dict = {}
+    for _, row in ground_truth_df.iterrows():
+        src_table = f"{row['source_database'].lower()}_{row['source_table']}"
+        tgt_table = f"dossier_{row['target_table']}"
+        key = (src_table, tgt_table)
+        if key not in gt_dict:
+            gt_dict[key] = []
+        gt_dict[key].append((row['source_column'], row['target_column']))
+    
+    # 获取所有源表
+    source_files = [f for f in os.listdir(studies_path) if f.endswith('.csv')]
+    # 获取所有目标表
+    target_files = [f for f in os.listdir(target_path) if f.endswith('.csv')]
+    
+    print(f"\n{'='*80}")
+    print(f"Unknown Table 模式：全表对匹配")
+    print(f"{'='*80}")
+    print(f"源表数量: {len(source_files)}")
+    print(f"目标表数量: {len(target_files)}")
+    print(f"总表对数: {len(source_files) * len(target_files)}")
+    print(f"{'='*80}\n")
+    
+    # 确定要运行的匹配器
+    if gpt_only:
+        matchers = ["GPT"]
+    else:
+        if embedding_model in ["mpnet", "roberta", "e5", "arctic", "minilm"]:
+            matchers = ["Magneto", "MagnetoGPT"]
+        else:
+            matchers = ["MagnetoFT", "MagnetoFTGPT"]
+    
+    # 遍历所有表对
+    for source_file in sorted(source_files):
+        source_table_base = source_file.replace(".csv", "")
+        source_database = source_table_base.split("_")[0].upper()
+        source_table_pure = source_table_base.replace(f"{source_database.lower()}_", "")
+        
+        df_source = pd.read_csv(os.path.join(studies_path, source_file))
+        
+        for target_file in sorted(target_files):
+            target_table_name = target_file.replace(".csv", "")
+            target_table_pure = target_table_name.replace("dossier_", "")
+            
+            df_target = pd.read_csv(os.path.join(target_path, target_file))
+            
+            # 检查是否有 ground truth
+            table_pair_key = (source_table_base, target_table_name)
+            has_gt = table_pair_key in gt_dict
+            ground_truth = gt_dict.get(table_pair_key, [])
+            
+            print(f"\n匹配: {source_table_base} <-> {target_table_name}")
+            print(f"  源: {df_source.shape[1]}列 × {df_source.shape[0]}行")
+            print(f"  标: {df_target.shape[1]}列 × {df_target.shape[0]}行")
+            print(f"  GT: {'✓ ' + str(len(ground_truth)) if has_gt else '✗ 无'}")
+            
+            for matcher_name in matchers:
+                # 检查是否已运行
+                if os.path.exists(result_file):
+                    df_existing = pd.read_csv(result_file)
+                    if not df_existing[
+                        (df_existing["method"] == matcher_name)
+                        & (df_existing["source_table"] == source_table_base)
+                        & (df_existing["target_table"] == target_table_name)
+                    ].empty:
+                        print(f"  ⏭️  跳过 {matcher_name}（已存在）")
+                        continue
+                
+                matcher = get_matcher(matcher_name, embedding_model, MODE, llm_model)
+                
+                start_time = time.time()
+                matches = matcher.get_matches(
+                    df_source, df_target,
+                    source_table_name=source_table_pure,
+                    target_table_name=target_table_pure
+                )
+                end_time = time.time()
+                runtime = end_time - start_time
+                
+                # 如果有ground truth，计算指标
+                if has_gt and len(ground_truth) > 0:
+                    mrr_score = compute_mean_ranking_reciprocal_adjusted(matches, ground_truth)
+                    recall_at_k = calculate_recall_at_k(matches, ground_truth)
+                    all_metrics = matches.get_metrics(ground_truth)
+                    one2one_matches = matches.one_to_one()
+                    one2one_metrics = one2one_matches.get_metrics(ground_truth)
+                    
+                    result = [
+                        BENCHMARK,
+                        DATASET,
+                        source_database,
+                        source_table_base,
+                        target_table_name,
+                        str(df_source.shape[1]),
+                        str(df_target.shape[1]),
+                        str(df_source.shape[0]),
+                        str(df_target.shape[0]),
+                        "yes",
+                        len(ground_truth),
+                        matcher_name,
+                        runtime,
+                        mrr_score,
+                        recall_at_k,
+                        all_metrics["RecallAtSizeofGroundTruth"],
+                        one2one_metrics["RecallAtSizeofGroundTruth"],
+                    ]
+                else:
+                    # 无ground truth，只记录基本信息
+                    result = [
+                        BENCHMARK,
+                        DATASET,
+                        source_database,
+                        source_table_base,
+                        target_table_name,
+                        str(df_source.shape[1]),
+                        str(df_target.shape[1]),
+                        str(df_source.shape[0]),
+                        str(df_target.shape[0]),
+                        "no",
+                        0,
+                        matcher_name,
+                        runtime,
+                        0.0,  # mrr
+                        0.0,  # recall@20
+                        0.0,  # RecallAtGT
+                        0.0,  # One2One RecallAtGT
+                    ]
+                
+                record_result(result_file, result)
+                print(f"  ✓ {matcher_name}: {runtime:.2f}秒")
+    
+    print(f"\n\n{'='*80}")
+    print(f"✅ FAA 基准测试完成（Unknown Table 模式）！")
+    print(f"{'='*80}")
+    print(f"结果已保存到: {result_file}")
+    print(f"总表对数: {len(source_files) * len(target_files)}")
+
+
+def run_benchmark(
+    BENCHMARK="faa_aviation",
+    DATASET="faa_aviation",
+    ROOT="data/magneto_faa",
+    MODE="header_values_default",
+    embedding_model="mpnet",
+    llm_model="ollama/llama3:8b",
+    gpt_only=False,
+    eval_mode="known_table",
+):
+    """
+    运行 FAA 航空数据集基准测试（支持两种模式）
+    
+    Args:
+        eval_mode: 评估模式
+            - "known_table": 已知表映射，只评估列匹配（快速）
+            - "unknown_table": 未知表映射，匹配所有表对（用于GNN）
+    """
+    if eval_mode == "known_table":
+        return run_benchmark_known_table(
+            BENCHMARK, DATASET, ROOT, MODE, 
+            embedding_model, llm_model, gpt_only
+        )
+    elif eval_mode == "unknown_table":
+        return run_benchmark_unknown_table(
+            BENCHMARK, DATASET, ROOT, MODE,
+            embedding_model, llm_model, gpt_only
+        )
+    else:
+        raise ValueError(f"Unknown eval_mode: {eval_mode}. Use 'known_table' or 'unknown_table'")
 
 
 def main():
@@ -408,6 +671,13 @@ def main():
         action="store_true",
         help="启用仅 GPT 重排模式",
     )
+    parser.add_argument(
+        "--eval_mode",
+        type=str,
+        choices=["known_table", "unknown_table"],
+        default="known_table",
+        help="评估模式：known_table（已知表映射，快速）或 unknown_table（未知表映射，用于GNN）",
+    )
     args = parser.parse_args()
 
     run_benchmark(
@@ -415,6 +685,7 @@ def main():
         embedding_model=args.embedding_model,
         llm_model=args.llm_model,
         gpt_only=args.gpt_only,
+        eval_mode=args.eval_mode,
     )
 
 

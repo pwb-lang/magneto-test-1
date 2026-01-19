@@ -35,16 +35,17 @@
 
 ## 🚀 快速开始
 
-### 1. 运行基准测试
+### 1. Known Table 模式（快速验证，默认）
 
-使用**未微调的 mpnet** 和 **ollama/llama3:8b**：
+已知表映射关系，只评估列匹配（~2-5分钟）：
 
 ```powershell
 # Windows PowerShell
 python experiments\benchmarks\faa_benchmark.py `
     --mode header_values_default `
     --embedding_model mpnet `
-    --llm_model ollama/llama3:8b
+    --llm_model ollama/qwen2.5:32b `
+    --eval_mode known_table
 ```
 
 ```bash
@@ -52,25 +53,53 @@ python experiments\benchmarks\faa_benchmark.py `
 python experiments/benchmarks/faa_benchmark.py \
     --mode header_values_default \
     --embedding_model mpnet \
-    --llm_model ollama/llama3:8b
+    --llm_model ollama/qwen2.5:32b \
+    --eval_mode known_table
 ```
 
-### 2. 仅运行 Magneto（不使用 LLM 重排）
+### 2. Unknown Table 模式（用于GNN训练）
 
-如果只想测试 mpnet 的检索效果，不加 LLM：
+未知表映射关系，匹配所有表对（~1-2小时）：
 
-```powershell
-python experiments\benchmarks\faa_benchmark.py `
-    --mode header_values_default `
-    --embedding_model mpnet `
-    --llm_model none
+```bash
+python experiments/benchmarks/faa_benchmark.py \
+    --mode header_values_default \
+    --embedding_model mpnet \
+    --llm_model ollama/qwen2.5:32b \
+    --eval_mode unknown_table
 ```
 
-**注意**: 由于代码逻辑，你需要修改脚本第 162 行的 matchers 列表为 `["Magneto"]`
+**计算量对比**：
+
+| 模式 | 表对数量 | 运行时间（仅Magneto） | 运行时间（+LLM） |
+|------|---------|---------------------|-----------------|
+| Known Table | 22对 | 2-5分钟 | 10-20分钟 |
+| Unknown Table | 48×13=624对 | 1-2小时 | 10-20小时 |
+
+**Unknown Table 模式的用途**：
+- ✅ 为 GNN 提供所有可能的候选匹配边
+- ✅ 评估表名上下文的价值（能否找到正确的目标表）
+- ✅ 更真实的场景（不提前知道表映射关系）
+
+### 3. 生成多层级汇总
+
+运行完基准测试后，生成汇总文件：
+
+```bash
+cd experiments/benchmarks
+python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviation/faa_aviation-mpnet-***
+```
 
 ---
 
 ## ⚙️ 参数说明
+
+### `--eval_mode` - 评估模式（新增）
+
+| 模式 | 说明 | 用途 |
+|------|------|------|
+| `known_table` | 已知表映射关系，只评估列匹配 | **默认** - 快速验证 |
+| `unknown_table` | 未知表映射，匹配所有表对（48×13=624对） | GNN训练 + 真实场景评估 |
 
 ### `--mode` - 列编码模式
 
@@ -78,8 +107,9 @@ python experiments\benchmarks\faa_benchmark.py `
 
 | 模式 | 说明 | 推荐场景 |
 |------|------|----------|
-| `header_values_default` | 列名 + 3个采样值 | **推荐** - 平衡速度和效果 |
-| `header_values_verbose` | 列名 + 10个采样值 | 需要更多上下文信息 |
+| `header_values_default` | 列名 + 采样值 | **推荐** |
+| `header_values_verbose_with_table` | **表名上下文** + 列名 + 采样值 | 多表场景（微调后使用） |
+| `header_values_verbose` | 列名 + 10个采样值 | 需要更多上下文 |
 | `header_values_repeat` | 列名重复 + 采样值 | GDC 论文中的设置 |
 | `header_only` | 仅列名 | 快速测试 |
 
@@ -88,6 +118,7 @@ python experiments\benchmarks\faa_benchmark.py `
 | 模型 | 说明 |
 |------|------|
 | `mpnet` | **推荐** - 性能最好的预训练模型 |
+| `mpnet-faa-*.pth` | 微调后的模型（需先训练） |
 | `roberta` | RoBERTa 预训练模型 |
 | `e5` | E5 嵌入模型 |
 | `arctic` | Arctic 嵌入模型 |
@@ -97,8 +128,8 @@ python experiments\benchmarks\faa_benchmark.py `
 
 | 模型 | 说明 | 成本 |
 |------|------|------|
-| `ollama/llama3:8b` | **推荐** - 本地运行，免费 | 免费 |
-| `ollama/qwen2.5:32b` | 更强但更慢 | 免费 |
+| `ollama/qwen2.5:32b` | **推荐** - 本地运行，效果好 | 免费 |
+| `ollama/llama3:8b` | 本地运行，速度快 | 免费 |
 | `gpt-4o-mini` | OpenAI 商用模型 | 付费 |
 | `gpt-4o` | 最强但最贵 | 付费 |
 
@@ -108,39 +139,85 @@ python experiments\benchmarks\faa_benchmark.py `
 
 运行后会在 `results/benchmarks/faa_aviation/` 目录生成以下文件：
 
-### 1. 主结果文件
+### 1. 表级详细结果
 
 ```
-faa_aviation-mpnet-header_values_default-ollama_llama3_8b.csv
+faa_aviation-mpnet-header_values_default-ollama_qwen2.5_32b/
+└── faa_aviation-mpnet-header_values_default-ollama_qwen2.5_32b.csv
 ```
 
-**字段说明**：
+**包含指标**（23个字段）：
+- 基础信息：`source_table`, `target_table`, `ncols_src`, `nmatches`, `runtime`
+- 排名指标：`mrr`, `Recall@20`
+- All类指标：`All_Precision`, `All_Recall`, `All_F1Score`, `All_RecallAtSizeofGroundTruth`
+- One2One类指标：`One2One_Precision`, `One2One_Recall`, `One2One_F1Score`, `One2One_RecallAtSizeofGroundTruth`
 
-| 字段 | 说明 |
-|------|------|
-| `source_database` | 源数据库 (PLM/ERP/MES/MRO) |
-| `source_table` | 源表名 |
-| `target_table` | 目标表名 |
-| `method` | 匹配方法 (Magneto/MagnetoGPT) |
-| `mrr` | 平均倒数排名 (越高越好) |
-| `RecallAtGT` | 标准召回率 |
-| `Recall@20` | 前20召回率 |
-| `runtime` | 运行时间(秒) |
+### 2. 多层级汇总（新增）
 
-### 2. 详细匹配文件
+生成汇总文件：
 
-每个源表会生成两个文件：
+```bash
+cd experiments/benchmarks
+python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviation/faa_aviation-mpnet-***
+```
+
+**输出目录结构**：
+
+```
+faa_aviation-mpnet-***/
+├── faa_aviation-***.csv                    # 原始表级结果
+├── _summary/                                # 汇总文件夹
+│   ├── table_level_summary.csv             # 表级（精简13列）
+│   ├── database_level_summary.csv          # 数据库级（PLM/ERP/MES/MRO）
+│   └── task_level_summary.csv              # 任务级（整体）
+└── ...（各表的详细匹配文件）
+```
+
+#### 2.1 表级汇总（table_level_summary.csv）
+
+精简版，只保留关键指标：
+
+```csv
+source_database,source_table,target_table,method,ncols_src,nmatches,mrr,recall_at_20,one2one_recall_at_gt,one2one_f1,runtime
+```
+
+#### 2.2 数据库级汇总（database_level_summary.csv）
+
+**聚合方法**：
+- MRR, Recall: 按 `nmatches` 加权平均
+- Precision/Recall/F1: 从TP/FP/FN重新计算（不是简单平均）
+- Runtime: 求和
+
+```csv
+source_database,method,num_tables,total_gt_matches,weighted_avg_mrr,overall_one2one_f1,total_runtime_seconds
+PLM,Magneto,5,31,1.000,0.788,66.5
+PLM,MagnetoGPT,5,31,0.972,0.783,274.4
+ERP,Magneto,7,40,0.963,0.738,62.8
+ERP,MagnetoGPT,7,40,0.965,0.791,315.5
+MES,Magneto,4,27,1.000,0.902,38.8
+MES,MagnetoGPT,4,27,1.000,0.931,188.0
+MRO,Magneto,6,32,0.925,0.649,58.2
+MRO,MagnetoGPT,6,32,1.000,0.625,466.3
+```
+
+#### 2.3 任务级汇总（task_level_summary.csv）
+
+全局聚合（跨所有数据库）：
+
+```csv
+method,total_databases,total_tables,total_gt_matches,weighted_avg_mrr,overall_one2one_f1,total_runtime_minutes
+Magneto,4,22,130,0.970,0.755,3.77
+MagnetoGPT,4,22,130,0.982,0.772,20.74
+```
+
+### 3. 详细匹配文件
+
+每个源表生成两个文件：
 
 ```
 plm_aircraft_item_master-Magneto-matches.csv          # 所有匹配对
 plm_aircraft_item_master-Magneto-one2one-matches.csv  # 一对一匹配
 ```
-
-**匹配文件字段**：
-- `source_column`: 源列名
-- `target_column`: 目标列名
-- `score`: 匹配分数
-- `is_correct`: 是否正确（one2one 文件）
 
 ---
 
@@ -234,25 +311,53 @@ serial_num,aircraft_serial_number
 
 ## 📝 进阶使用
 
-### 1. 只测试特定表
+### 1. 使用微调后的模型
 
-修改 `faa_benchmark.py` 第 174 行，添加过滤条件：
+```bash
+# 先微调模型（参考 FAA_数据生成与微调指南.md）
+cd algorithms/magneto/finetune
+python train.py --dataset faa --serialization header_values_verbose_with_table
 
-```python
-for gt_file in sorted(os.listdir(gt_path)):
-    if not gt_file.endswith(".csv") or gt_file.startswith("_"):
-        continue
-    
-    # 只测试 PLM 系统的表
-    if not gt_file.startswith("plm_"):
-        continue
-    
-    # 或只测试一个表
-    if gt_file != "plm_aircraft_item_master.csv":
-        continue
+# 使用微调模型运行benchmark
+cd ../../experiments/benchmarks
+python faa_benchmark.py \
+    --mode header_values_verbose_with_table \
+    --embedding_model mpnet-faa-header_values_verbose_with_table-exact_semantic-64-0.5.pth
 ```
 
-### 2. 使用不同的 LLM
+### 2. 生成汇总分析
+
+```bash
+# 运行完benchmark后，生成汇总
+python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviation/faa_aviation-mpnet-***
+```
+
+**汇总文件说明**：
+- `table_level_summary.csv`: 每个表的关键指标（精简版）
+- `database_level_summary.csv`: PLM/ERP/MES/MRO 四个数据库的聚合指标
+- `task_level_summary.csv`: 整个FAA任务的总体表现
+
+**聚合方法**（重要）：
+- ✅ 使用加权平均（按列匹配数量加权），不是简单平均
+- ✅ Precision/Recall/F1 从TP/FP/FN重新计算
+- ✅ 避免了"表数量不同导致的偏差"问题
+
+### 3. Unknown Table 模式（为GNN准备）
+
+生成所有可能的表对匹配（用于构建GNN的候选匹配边）：
+
+```bash
+python faa_benchmark.py \
+    --mode header_values_verbose_with_table \
+    --embedding_model mpnet-faa-*.pth \
+    --eval_mode unknown_table
+```
+
+**输出**：
+- 48个源表 × 13个目标表 = 624个表对的匹配结果
+- 用于构建 GNN 异构图的候选匹配边
+
+### 4. 使用不同的 LLM
 
 ```powershell
 # 使用 qwen2.5:32b（更强但更慢）
@@ -267,56 +372,74 @@ python experiments\benchmarks\faa_benchmark.py `
     --llm_model gpt-4o-mini
 ```
 
-### 3. 调整 Top-K
-
-修改 `Magneto` 初始化，添加 `topk` 参数：
-
-```python
-matcher = Magneto(
-    encoding_mode=mode,
-    embedding_model=embedding_model,
-    llm_model=llm_model,
-    use_bp_reranker=False,
-    use_gpt_reranker=True,
-    topk=10  # 只对前10个候选进行 LLM 重排
-)
-```
-
 ---
 
 ## 📊 结果分析
 
-### 1. 查看整体统计
+### 1. 查看数据库级汇总（推荐）
 
 ```python
 import pandas as pd
 
-# 读取结果
-df = pd.read_csv('results/benchmarks/faa_aviation/faa_aviation-mpnet-header_values_default-ollama_llama3_8b.csv')
+# 读取数据库级汇总
+db_summary = pd.read_csv('results/benchmarks/faa_aviation/faa_aviation-***/_ summary/database_level_summary.csv')
 
-# 按方法统计
-print(df.groupby('method')[['mrr', 'RecallAtGT', 'Recall@20', 'runtime']].mean())
-
-# 按源数据库统计
-print(df.groupby('source_database')[['mrr', 'RecallAtGT']].mean())
+print(db_summary[['source_database', 'method', 'num_tables', 'total_gt_matches', 
+                   'weighted_avg_mrr', 'overall_one2one_f1']])
 ```
 
-### 2. 对比 Magneto vs MagnetoGPT
-
-```python
-magneto = df[df['method'] == 'Magneto']
-magneto_gpt = df[df['method'] == 'MagnetoGPT']
-
-print(f"MRR 提升: {magneto_gpt['mrr'].mean() - magneto['mrr'].mean():.4f}")
-print(f"RecallAtGT 提升: {magneto_gpt['RecallAtGT'].mean() - magneto['RecallAtGT'].mean():.4f}")
+**示例输出**：
+```
+source_database     method  num_tables  total_gt_matches  weighted_avg_mrr  overall_one2one_f1
+PLM                Magneto           5                31            1.0000              0.7879
+PLM             MagnetoGPT           5                31            0.9718              0.7826
+ERP                Magneto           7                40            0.9625              0.7381
+ERP             MagnetoGPT           7                40            0.9646              0.7912
+MES                Magneto           4                27            1.0000              0.9020
+MES             MagnetoGPT           4                27            1.0000              0.9310
+MRO                Magneto           6                32            0.9250              0.6494
+MRO             MagnetoGPT           6                32            1.0000              0.6250
 ```
 
-### 3. 找出困难案例
+### 2. 查看任务级总体表现
 
 ```python
-# MRR < 0.4 的表
-difficult_cases = df[df['mrr'] < 0.4]
-print(difficult_cases[['source_table', 'method', 'mrr', 'RecallAtGT']])
+# 读取任务级汇总
+task_summary = pd.read_csv('results/benchmarks/faa_aviation/faa_aviation-***/_summary/task_level_summary.csv')
+
+print(task_summary[['method', 'total_tables', 'weighted_avg_mrr', 
+                    'overall_one2one_f1', 'total_runtime_minutes']])
+```
+
+**示例输出**：
+```
+method        total_tables  weighted_avg_mrr  overall_one2one_f1  total_runtime_minutes
+Magneto                 22            0.9700              0.7554                   3.77
+MagnetoGPT              22            0.9824              0.7718                  20.74
+```
+
+### 3. 对比不同数据库的难度
+
+```python
+# 按数据库对比F1分数
+import matplotlib.pyplot as plt
+
+db_summary_magneto = db_summary[db_summary['method'] == 'Magneto']
+plt.bar(db_summary_magneto['source_database'], db_summary_magneto['overall_one2one_f1'])
+plt.ylabel('Overall One2One F1')
+plt.title('不同数据库的匹配难度')
+plt.show()
+```
+
+### 4. 找出困难案例（查看表级详细结果）
+
+```python
+# 读取原始详细结果
+df = pd.read_csv('results/benchmarks/faa_aviation/faa_aviation-***/faa_aviation-***.csv')
+
+# MRR < 0.8 的表
+difficult_cases = df[df['mrr'] < 0.8]
+print(difficult_cases[['source_table', 'target_table', 'method', 'mrr', 'One2One_RecallAtSizeofGroundTruth']])
 ```
 
 ---

@@ -10,8 +10,18 @@ from tqdm import tqdm
 import os
 import sys
 
-project_path = os.getcwd()
-sys.path.append(os.path.join(project_path))
+# 获取当前脚本所在目录 (algorithms/magneto/finetune)
+current_dir = os.path.dirname(os.path.abspath(__file__))
+# 获取项目根目录 (向上3级)
+project_root = os.path.abspath(os.path.join(current_dir, "../../../"))
+
+# 将项目根目录添加到 sys.path，以便能导入 algorithms 包
+if project_root not in sys.path:
+    sys.path.append(project_root)
+
+# 将当前目录添加到 sys.path，以便能导入 dataset 等同级模块
+if current_dir not in sys.path:
+    sys.path.append(current_dir)
 
 from train_utils import SimCLRLoss, BalancedBatchSampler, sentence_transformer_map
 from eval import evaluate_metrics
@@ -139,15 +149,21 @@ def main():
 
     args = parser.parse_args()
 
-    file_path = f"data/synthetic/{args.dataset}_synthetic_matches.json"
-    with open(file_path, "r") as file:
+    # 使用项目根目录下的 data 路径
+    file_path = os.path.join(project_root, f"data/synthetic/{args.dataset}_synthetic_matches.json")
+    if not os.path.exists(file_path):
+        # 如果找不到，尝试相对于当前目录查找（兼容旧习惯）
+        file_path = f"data/synthetic/{args.dataset}_synthetic_matches.json"
+    
+    print(f"Loading data from: {file_path}")
+    with open(file_path, "r", encoding='utf-8') as file:
         data = json.load(file)
 
     dataset = CustomDataset(
         data,
         model_type=args.model_type,
-        serialization="header_values_repeat",
-        augmentation="exact_semantic",
+        serialization=args.serialization,  # 使用命令行参数
+        augmentation=args.augmentation,    # 使用命令行参数
     )
 
     labels = dataset.labels
@@ -164,14 +180,16 @@ def main():
     model = SentenceTransformer(sentence_transformer_map[args.model_type])
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5, weight_decay=0.5)
 
-    if not os.path.exists("models"):
-        os.makedirs("models")
+    # 使用项目根目录下的 models 路径
+    models_dir = os.path.join(project_root, "models")
+    if not os.path.exists(models_dir):
+        os.makedirs(models_dir)
 
     loss_type = args.loss_type
     model_path = (
-        f"models/{args.model_type}-{args.dataset}-{args.serialization}-{args.augmentation}-{str(args.batch_size)}-{str(args.margin)}.pth"
+        os.path.join(models_dir, f"{args.model_type}-{args.dataset}-{args.serialization}-{args.augmentation}-{str(args.batch_size)}-{str(args.margin)}.pth")
         if loss_type == "triplet"
-        else f"models/{args.model_type}-{args.dataset}-{args.serialization}-{args.augmentation}-simclr.pth"
+        else os.path.join(models_dir, f"{args.model_type}-{args.dataset}-{args.serialization}-{args.augmentation}-simclr.pth")
     )
     print(f"Training model using {args.model_type} on {args.dataset} dataset")
     print(f"Epochs: {args.epochs}, Batch size: {args.batch_size}")

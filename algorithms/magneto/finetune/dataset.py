@@ -41,6 +41,9 @@ class CustomDataset(Dataset):
             "header_values_columnvaluepair_notype": self._serialize_header_values_columnvaluepair_notype,
             "header_header_values_repeat_notype": self._serialize_header_values_repeat_notype,
             "header_values_default_notype": self._serialize_header_values_default,
+            # 新增: 支持表名上下文的序列化方法
+            "header_values_verbose_with_table": self._serialize_header_values_verbose_with_table,
+            "header_values_repeat_with_table": self._serialize_header_values_repeat_with_table,
         }
         self.cls_token = self.tokenizer.cls_token or ""
         self.sep_token = self.tokenizer.sep_token or ""
@@ -50,8 +53,14 @@ class CustomDataset(Dataset):
         items = []
         class_id = 0
 
-        for _, categories in data.items():
-            for aug_type, columns in categories.items():
+        for column_key, column_data in data.items():
+            # 提取表名（如果有）
+            table_name = column_data.get("table", None)
+            
+            for aug_type, columns in column_data.items():
+                if aug_type == "table":  # 跳过元数据字段
+                    continue
+                    
                 if aug_type in augmentation or aug_type == "original":
                     for column_name, values in columns.items():
                         processed_column_name = (
@@ -70,7 +79,8 @@ class CustomDataset(Dataset):
                         tokens = get_samples(
                             pd.Series(values), n=10, mode="priority_sampling"
                         )
-                        items.append((processed_column_name, tokens, class_id))
+                        # 将表名也传递给items
+                        items.append((table_name, processed_column_name, tokens, class_id))
                         self.labels.append(class_id)
             class_id += 1
 
@@ -80,23 +90,31 @@ class CustomDataset(Dataset):
         return len(self.items)
 
     def __getitem__(self, idx):
-        key, values, class_id = self.items[idx]
-        text = self._serialize(key, values)
+        table_name, column_name, values, class_id = self.items[idx]
+        text = self._serialize(table_name, column_name, values)
         return text, class_id
 
-    def _serialize(self, header, values):
+    def _serialize(self, table_name, column_name, values):
+        """序列化列数据，支持表名上下文"""
         if values:
-            col = pd.DataFrame({header: values})[header]
+            col = pd.DataFrame({column_name: values})[column_name]
             data_type = detect_column_type(col)
         else:
             data_type = "unknown"
             values = []
 
         tokens = [str(token) for token in values]
-
-        return self._serialization_methods[self.serialization](
-            header, data_type, tokens
-        )
+        
+        # 检查是否使用表名上下文的序列化方法
+        if 'with_table' in self.serialization:
+            return self._serialization_methods[self.serialization](
+                table_name, column_name, data_type, tokens
+            )
+        else:
+            # 对于不带表名的序列化，使用列名作为header
+            return self._serialization_methods[self.serialization](
+                column_name, data_type, tokens
+            )
 
     def _serialize_header_values_verbose(self, header, data_type, tokens):
         """包含列名、推断类型与样本值的详细描述。"""
@@ -175,3 +193,34 @@ class CustomDataset(Dataset):
             f"{header}{self.sep_token}"
             f"{self.sep_token.join(tokens)}"
         )
+    
+    def _serialize_header_values_verbose_with_table(self, table_name, column_name, data_type, tokens):
+        """带表名上下文的详细序列化，用于多表场景"""
+        if table_name:
+            return (
+                f"{self.cls_token}"
+                f"Table: {table_name}{self.sep_token}"
+                f"Column: {column_name}{self.sep_token}"
+                f"Type: {data_type}{self.sep_token}"
+                f"Values: {self.sep_token.join(tokens)}{self.sep_token}"
+            )
+        else:
+            # 如果没有表名，退化为普通的verbose模式
+            return self._serialize_header_values_verbose(column_name, data_type, tokens)
+    
+    def _serialize_header_values_repeat_with_table(self, table_name, column_name, data_type, tokens):
+        """带表名上下文的重复序列化，强调表名和列名"""
+        if table_name:
+            # 重复表名和列名各3次
+            repeated_table = self.sep_token.join([table_name] * 3)
+            repeated_column = self.sep_token.join([column_name] * 3)
+            return (
+                f"{self.cls_token}"
+                f"{repeated_table}{self.sep_token}"
+                f"{repeated_column}{self.sep_token}"
+                f"{data_type}{self.sep_token}"
+                f"{self.sep_token.join(tokens)}"
+            )
+        else:
+            # 如果没有表名，退化为普通的repeat模式
+            return self._serialize_header_values_repeat(column_name, data_type, tokens)

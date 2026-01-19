@@ -69,8 +69,11 @@ class Magneto:
 
         embeddingMatcher = EmbeddingMatcher(params=self.params)
 
+        # 传递表名（如果有）
         embedding_candidates = embeddingMatcher.get_embedding_similarity_candidates(
-            self.df_source, self.df_target
+            self.df_source, self.df_target,
+            source_table_name=self.source_table_name,
+            target_table_name=self.target_table_name
         )
         for (col_source, col_target), score in embedding_candidates.items():
             self.input_sim_map[col_source][col_target] = score
@@ -166,15 +169,27 @@ class Magneto:
             strategy_functions[strategy]()
 
     def get_matches(
-        self, source: pd.DataFrame, target: pd.DataFrame
+        self, source: pd.DataFrame, target: pd.DataFrame,
+        source_table_name: str = None, target_table_name: str = None
     ) -> Dict[Tuple[Tuple[str, str], Tuple[str, str]], float]:
         """
         主入口：给定源、目标 DataFrame，返回 Valentine 规范的匹配结果。
+        
+        Args:
+            source: 源DataFrame
+            target: 目标DataFrame
+            source_table_name: 源表名（可选，用于表名上下文）
+            target_table_name: 目标表名（可选，用于表名上下文）
         """
-        source_table = DataframeTable(source, "source")
-        target_table = DataframeTable(target, "target")
+        # 使用实际表名或默认值
+        source_table = DataframeTable(source, source_table_name or "source")
+        target_table = DataframeTable(target, target_table_name or "target")
         self.df_source = clean_df(source)
         self.df_target = clean_df(target)
+        
+        # 保存表名供后续使用
+        self.source_table_name = source_table_name
+        self.target_table_name = target_table_name
 
         if len(self.df_source.columns) == 0 or len(self.df_target.columns) == 0:
             return {}

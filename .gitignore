@@ -13,7 +13,6 @@ models/
 my_fine_tuned_model/
 other_tests/
 journal/
-results/
 
 # C extensions
 *.so

@@ -80,8 +80,17 @@ class EmbeddingMatcher:
             embeddings.append(embeds)
         return torch.cat(embeddings)
 
-    def get_embedding_similarity_candidates(self, source_df, target_df):
-        """对源表和目标表进行编码并返回相似度超过阈值的列对。"""
+    def get_embedding_similarity_candidates(self, source_df, target_df, 
+                                           source_table_name=None, target_table_name=None):
+        """
+        对源表和目标表进行编码并返回相似度超过阈值的列对。
+        
+        Args:
+            source_df: 源DataFrame
+            target_df: 目标DataFrame
+            source_table_name: 源表名（可选，用于表名上下文）
+            target_table_name: 目标表名（可选，用于表名上下文）
+        """
         encoder = ColumnEncoder(
             self.tokenizer,
             encoding_mode=self.params["encoding_mode"],
@@ -89,8 +98,15 @@ class EmbeddingMatcher:
             n_samples=self.params["sampling_size"],
         )
 
-        input_col_repr_dict = {encoder.encode(source_df, col): col for col in source_df.columns}
-        target_col_repr_dict = {encoder.encode(target_df, col): col for col in target_df.columns}
+        # 传递表名给encoder
+        input_col_repr_dict = {
+            encoder.encode(source_df, col, source_table_name): col 
+            for col in source_df.columns
+        }
+        target_col_repr_dict = {
+            encoder.encode(target_df, col, target_table_name): col 
+            for col in target_df.columns
+        }
 
         cleaned_input_cols = list(input_col_repr_dict.keys())
         cleaned_target_cols = list(target_col_repr_dict.keys())
