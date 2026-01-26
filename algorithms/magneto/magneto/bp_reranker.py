@@ -59,6 +59,10 @@ def bipartite_filtering(
 def arrange_bipartite_matches(
     initial_matches, source_table, source_table_name, target_table, target_table_name
 ):
+    # 如果没有任何初始匹配，直接返回空结果
+    if not initial_matches:
+        return MatcherResults({})
+    
     filtered_matches = bipartite_filtering(
         initial_matches,
         source_table_name,
@@ -71,21 +75,23 @@ def arrange_bipartite_matches(
     for key in filtered_matches.keys():
         initial_matches.pop(key, None)
 
-    # 找到当前最佳匹配中的最小分值
-    min_filtered_score = min(filtered_matches.values())
+    # 如果还有剩余候选匹配，重新缩放分值
+    if initial_matches:
+        # 找到当前最佳匹配中的最小分值
+        min_filtered_score = min(filtered_matches.values())
 
-    # 重新缩放剩余候选的分值，使其略低于精选匹配但保留相对差异
-    initial_max_score = max(initial_matches.values())
-    scaling_factor = (
-        (min_filtered_score - 0.01) / initial_max_score if initial_max_score > 0 else 1
-    )
+        # 重新缩放剩余候选的分值，使其略低于精选匹配但保留相对差异
+        initial_max_score = max(initial_matches.values())
+        scaling_factor = (
+            (min_filtered_score - 0.01) / initial_max_score if initial_max_score > 0 else 1
+        )
 
-    # 通过缩放保持原先的排序关系
-    adjusted_initial_matches = {
-        key: score * scaling_factor for key, score in initial_matches.items()
-    }
+        # 通过缩放保持原先的排序关系
+        adjusted_initial_matches = {
+            key: score * scaling_factor for key, score in initial_matches.items()
+        }
 
-    # 合并精选匹配与被压低分值的剩余候选，以便后续指标计算
-    filtered_matches.update(adjusted_initial_matches)
+        # 合并精选匹配与被压低分值的剩余候选，以便后续指标计算
+        filtered_matches.update(adjusted_initial_matches)
 
     return filtered_matches

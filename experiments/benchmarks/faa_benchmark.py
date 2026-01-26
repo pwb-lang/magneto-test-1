@@ -152,7 +152,7 @@ def run_benchmark_known_table(
     safe_llm_model = llm_model.replace("/", "_").replace(":", "_")
     safe_embedding_model = embedding_model.replace("/", "_").replace(":", "_").replace("\\", "_")
 
-    # 构建实验名称，用作子文件夹名
+    # 构建实验名称，用作子文件夹名（添加 known_table 后缀）
     experiment_name = (
         DATASET
         + "-"
@@ -161,6 +161,7 @@ def run_benchmark_known_table(
         + MODE
         + "-"
         + safe_llm_model
+        + "-known_table"
     )
     
     # 将结果目录指向子文件夹
@@ -250,16 +251,16 @@ def run_benchmark_known_table(
         print(f"Ground Truth: {len(ground_truth)} 个匹配对\n")
 
         # 确定要运行的匹配器
+        # 如果 llm_model 为 none 或 None，则跳过 GPT 匹配器
+        skip_gpt = llm_model is None or llm_model.lower() == "none"
+        
         if gpt_only:
             matchers = ["GPT"]
         else:
             if embedding_model in ["mpnet", "roberta", "e5", "arctic", "minilm"]:
-                matchers = ["Magneto", "MagnetoGPT"]
+                matchers = ["Magneto"] if skip_gpt else ["Magneto", "MagnetoGPT"]
             else:
-                if "gpt" in llm_model:
-                    matchers = ["MagnetoFT", "MagnetoFTGPT"]
-                else:
-                    matchers = ["MagnetoFT", "MagnetoFTGPT"]
+                matchers = ["MagnetoFT"] if skip_gpt else ["MagnetoFT", "MagnetoFTGPT"]
 
         for matcher_name in matchers:
             print(f"\n运行匹配器: {matcher_name}")
@@ -406,7 +407,7 @@ def run_benchmark_unknown_table(
 ):
     """
     Unknown Table 模式：未知表映射关系，每个源表匹配所有目标表
-    用于 GNN 训练和更真实的场景评估
+    输出整个任务的总体表现（1行汇总结果）
     
     Args:
         BENCHMARK: 基准名称
@@ -421,20 +422,22 @@ def run_benchmark_unknown_table(
     HEADER = [
         "benchmark",
         "dataset",
-        "source_database",
-        "source_table",
-        "target_table",
-        "ncols_src",
-        "ncols_tgt",
-        "nrows_src",
-        "nrows_tgt",
-        "has_groundtruth",  # 是否有真实匹配
-        "nmatches",  # ground truth数量（如果有）
         "method",
-        "runtime",
+        "total_table_pairs",
+        "gt_table_pairs",
+        "total_gt_matches",
+        "total_runtime_seconds",
         "mrr",
         "Recall@20",
+        "All_Precision",
+        "All_F1Score",
+        "All_Recall",
+        "All_PrecisionTop10Percent",
         "All_RecallAtSizeofGroundTruth",
+        "One2One_Precision",
+        "One2One_F1Score",
+        "One2One_Recall",
+        "One2One_PrecisionTop10Percent",
         "One2One_RecallAtSizeofGroundTruth",
     ]
     
@@ -499,51 +502,62 @@ def run_benchmark_unknown_table(
     print(f"{'='*80}\n")
     
     # 确定要运行的匹配器
+    # 如果 llm_model 为 none 或 None，则跳过 GPT 匹配器
+    skip_gpt = llm_model is None or llm_model.lower() == "none"
+    
     if gpt_only:
         matchers = ["GPT"]
     else:
         if embedding_model in ["mpnet", "roberta", "e5", "arctic", "minilm"]:
-            matchers = ["Magneto", "MagnetoGPT"]
+            matchers = ["Magneto"] if skip_gpt else ["Magneto", "MagnetoGPT"]
         else:
-            matchers = ["MagnetoFT", "MagnetoFTGPT"]
+            matchers = ["MagnetoFT"] if skip_gpt else ["MagnetoFT", "MagnetoFTGPT"]
     
-    # 遍历所有表对
-    for source_file in sorted(source_files):
-        source_table_base = source_file.replace(".csv", "")
-        source_database = source_table_base.split("_")[0].upper()
-        source_table_pure = source_table_base.replace(f"{source_database.lower()}_", "")
+    total_table_pairs = len(source_files) * len(target_files)
+    
+    # 对每个匹配器运行完整评估
+    for matcher_name in matchers:
+        print(f"\n{'='*80}")
+        print(f"运行匹配器: {matcher_name}")
+        print(f"{'='*80}\n")
         
-        df_source = pd.read_csv(os.path.join(studies_path, source_file))
+        # 检查是否已运行
+        if os.path.exists(result_file):
+            df_existing = pd.read_csv(result_file)
+            if not df_existing[df_existing["method"] == matcher_name].empty:
+                print(f"  ⏭️  跳过 {matcher_name}（已存在）")
+                continue
         
-        for target_file in sorted(target_files):
-            target_table_name = target_file.replace(".csv", "")
-            target_table_pure = target_table_name.replace("dossier_", "")
+        # 初始化累积变量
+        all_matches = {}  # 合并所有有GT表对的匹配结果
+        all_ground_truth = []  # 合并所有有GT表对的GT
+        total_runtime = 0
+        gt_pair_count = 0
+        
+        matcher = get_matcher(matcher_name, embedding_model, MODE, llm_model)
+        
+        # 遍历所有表对
+        for source_file in sorted(source_files):
+            source_table_base = source_file.replace(".csv", "")
+            source_database = source_table_base.split("_")[0].upper()
+            source_table_pure = source_table_base.replace(f"{source_database.lower()}_", "")
             
-            df_target = pd.read_csv(os.path.join(target_path, target_file))
+            df_source = pd.read_csv(os.path.join(studies_path, source_file))
             
-            # 检查是否有 ground truth
-            table_pair_key = (source_table_base, target_table_name)
-            has_gt = table_pair_key in gt_dict
-            ground_truth = gt_dict.get(table_pair_key, [])
-            
-            print(f"\n匹配: {source_table_base} <-> {target_table_name}")
-            print(f"  源: {df_source.shape[1]}列 × {df_source.shape[0]}行")
-            print(f"  标: {df_target.shape[1]}列 × {df_target.shape[0]}行")
-            print(f"  GT: {'✓ ' + str(len(ground_truth)) if has_gt else '✗ 无'}")
-            
-            for matcher_name in matchers:
-                # 检查是否已运行
-                if os.path.exists(result_file):
-                    df_existing = pd.read_csv(result_file)
-                    if not df_existing[
-                        (df_existing["method"] == matcher_name)
-                        & (df_existing["source_table"] == source_table_base)
-                        & (df_existing["target_table"] == target_table_name)
-                    ].empty:
-                        print(f"  ⏭️  跳过 {matcher_name}（已存在）")
-                        continue
+            for target_file in sorted(target_files):
+                target_table_name = target_file.replace(".csv", "")
+                target_table_pure = target_table_name.replace("dossier_", "")
                 
-                matcher = get_matcher(matcher_name, embedding_model, MODE, llm_model)
+                df_target = pd.read_csv(os.path.join(target_path, target_file))
+                
+                # 检查是否有 ground truth
+                table_pair_key = (source_table_base, target_table_name)
+                has_gt = table_pair_key in gt_dict
+                ground_truth = gt_dict.get(table_pair_key, [])
+                
+                print(f"匹配: {source_table_base} <-> {target_table_name}", end="")
+                if has_gt:
+                    print(f" [GT: {len(ground_truth)}]", end="")
                 
                 start_time = time.time()
                 matches = matcher.get_matches(
@@ -553,58 +567,68 @@ def run_benchmark_unknown_table(
                 )
                 end_time = time.time()
                 runtime = end_time - start_time
+                total_runtime += runtime
                 
-                # 如果有ground truth，计算指标
+                print(f" - {runtime:.2f}秒")
+                
+                # 如果有ground truth，累积到总结果中
                 if has_gt and len(ground_truth) > 0:
-                    mrr_score = compute_mean_ranking_reciprocal_adjusted(matches, ground_truth)
-                    recall_at_k = calculate_recall_at_k(matches, ground_truth)
-                    all_metrics = matches.get_metrics(ground_truth)
-                    one2one_matches = matches.one_to_one()
-                    one2one_metrics = one2one_matches.get_metrics(ground_truth)
-                    
-                    result = [
-                        BENCHMARK,
-                        DATASET,
-                        source_database,
-                        source_table_base,
-                        target_table_name,
-                        str(df_source.shape[1]),
-                        str(df_target.shape[1]),
-                        str(df_source.shape[0]),
-                        str(df_target.shape[0]),
-                        "yes",
-                        len(ground_truth),
-                        matcher_name,
-                        runtime,
-                        mrr_score,
-                        recall_at_k,
-                        all_metrics["RecallAtSizeofGroundTruth"],
-                        one2one_metrics["RecallAtSizeofGroundTruth"],
-                    ]
-                else:
-                    # 无ground truth，只记录基本信息
-                    result = [
-                        BENCHMARK,
-                        DATASET,
-                        source_database,
-                        source_table_base,
-                        target_table_name,
-                        str(df_source.shape[1]),
-                        str(df_target.shape[1]),
-                        str(df_source.shape[0]),
-                        str(df_target.shape[0]),
-                        "no",
-                        0,
-                        matcher_name,
-                        runtime,
-                        0.0,  # mrr
-                        0.0,  # recall@20
-                        0.0,  # RecallAtGT
-                        0.0,  # One2One RecallAtGT
-                    ]
-                
-                record_result(result_file, result)
-                print(f"  ✓ {matcher_name}: {runtime:.2f}秒")
+                    gt_pair_count += 1
+                    # 合并matches（key已包含表名，直接更新）
+                    all_matches.update(matches)
+                    # 合并ground_truth
+                    all_ground_truth.extend(ground_truth)
+        
+        # 统一计算指标（将整个任务作为一个大匹配问题）
+        print(f"\n{'='*80}")
+        print(f"计算整体指标...")
+        print(f"{'='*80}\n")
+        
+        # 将合并后的字典转换为 MatcherResults 对象
+        from valentine import MatcherResults
+        all_matches_results = MatcherResults(all_matches)
+        
+        mrr_score = compute_mean_ranking_reciprocal_adjusted(all_matches_results, all_ground_truth)
+        recall_at_k = calculate_recall_at_k(all_matches_results, all_ground_truth)
+        all_metrics = all_matches_results.get_metrics(all_ground_truth)
+        one2one_matches = all_matches_results.one_to_one()
+        one2one_metrics = one2one_matches.get_metrics(all_ground_truth)
+        
+        print(f"  📊 整体结果:")
+        print(f"     总表对数: {total_table_pairs}")
+        print(f"     有GT表对数: {gt_pair_count}")
+        print(f"     总GT匹配数: {len(all_ground_truth)}")
+        print(f"     总运行时间: {total_runtime:.2f}秒")
+        print(f"     MRR: {mrr_score:.4f}")
+        print(f"     Recall@20: {recall_at_k:.4f}")
+        print(f"     All RecallAtGT: {all_metrics['RecallAtSizeofGroundTruth']:.4f}")
+        print(f"     One2One RecallAtGT: {one2one_metrics['RecallAtSizeofGroundTruth']:.4f}")
+        
+        # 输出1行结果
+        result = [
+            BENCHMARK,
+            DATASET,
+            matcher_name,
+            total_table_pairs,
+            gt_pair_count,
+            len(all_ground_truth),
+            total_runtime,
+            mrr_score,
+            recall_at_k,
+            all_metrics["Precision"],
+            all_metrics["F1Score"],
+            all_metrics["Recall"],
+            all_metrics["PrecisionTop10Percent"],
+            all_metrics["RecallAtSizeofGroundTruth"],
+            one2one_metrics["Precision"],
+            one2one_metrics["F1Score"],
+            one2one_metrics["Recall"],
+            one2one_metrics["PrecisionTop10Percent"],
+            one2one_metrics["RecallAtSizeofGroundTruth"],
+        ]
+        
+        record_result(result_file, result)
+        print(f"\n  ✓ {matcher_name} 完成！")
     
     print(f"\n\n{'='*80}")
     print(f"✅ FAA 基准测试完成（Unknown Table 模式）！")

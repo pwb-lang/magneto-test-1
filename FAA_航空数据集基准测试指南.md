@@ -35,51 +35,52 @@
 
 ## 🚀 快速开始
 
-### 1. Known Table 模式（快速验证，默认）
+### 1. Known Table 模式（默认，快速验证）
 
-已知表映射关系，只评估列匹配（~2-5分钟）：
-
-```powershell
-# Windows PowerShell
-python experiments\benchmarks\faa_benchmark.py `
-    --mode header_values_default `
-    --embedding_model mpnet `
-    --llm_model ollama/qwen2.5:32b `
-    --eval_mode known_table
-```
+已知表映射，只评估列匹配质量：
 
 ```bash
-# Linux/macOS
+# 仅第一阶段（SLM检索）
 python experiments/benchmarks/faa_benchmark.py \
     --mode header_values_default \
     --embedding_model mpnet \
-    --llm_model ollama/qwen2.5:32b \
-    --eval_mode known_table
-```
+    --llm_model none
 
-### 2. Unknown Table 模式（用于GNN训练）
-
-未知表映射关系，匹配所有表对（~1-2小时）：
-
-```bash
+# 两阶段（SLM检索 + LLM重排）
 python experiments/benchmarks/faa_benchmark.py \
     --mode header_values_default \
     --embedding_model mpnet \
+    --llm_model ollama/qwen2.5:32b
+```
+
+**运行时间**：22对表，仅检索 2-5分钟 | 含LLM 10-20分钟
+
+### 2. Unknown Table 模式（多表场景，GNN训练）
+
+未知表映射，每个源表匹配所有目标表（48源表 × 13目标表 = 624对）：
+
+```bash
+# 仅第一阶段（推荐，用于GNN特征提取）
+python experiments/benchmarks/faa_benchmark.py \
+    --mode header_values_verbose_with_table \
+    --embedding_model mpnet-faa-*.pth \
+    --llm_model none \
+    --eval_mode unknown_table
+
+# 两阶段（完整但耗时）
+python experiments/benchmarks/faa_benchmark.py \
+    --mode header_values_verbose_with_table \
+    --embedding_model mpnet-faa-*.pth \
     --llm_model ollama/qwen2.5:32b \
     --eval_mode unknown_table
 ```
 
-**计算量对比**：
+**用途**：
+- GNN构建候选匹配边（表级+列级）
+- 评估表名上下文对多表匹配的作用
+- 真实场景：不预先知道表对应关系
 
-| 模式 | 表对数量 | 运行时间（仅Magneto） | 运行时间（+LLM） |
-|------|---------|---------------------|-----------------|
-| Known Table | 22对 | 2-5分钟 | 10-20分钟 |
-| Unknown Table | 48×13=624对 | 1-2小时 | 10-20小时 |
-
-**Unknown Table 模式的用途**：
-- ✅ 为 GNN 提供所有可能的候选匹配边
-- ✅ 评估表名上下文的价值（能否找到正确的目标表）
-- ✅ 更真实的场景（不提前知道表映射关系）
+**运行时间**：仅检索 1-2小时 | 含LLM 10-20小时（不推荐）
 
 ### 3. 生成多层级汇总
 
@@ -94,12 +95,12 @@ python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviatio
 
 ## ⚙️ 参数说明
 
-### `--eval_mode` - 评估模式（新增）
+### `--eval_mode` - 评估模式
 
-| 模式 | 说明 | 用途 |
-|------|------|------|
-| `known_table` | 已知表映射关系，只评估列匹配 | **默认** - 快速验证 |
-| `unknown_table` | 未知表映射，匹配所有表对（48×13=624对） | GNN训练 + 真实场景评估 |
+| 模式 | 表对数 | 说明 |
+|------|--------|------|
+| `known_table` | 22对 | **默认** - 已知表映射，快速评估列匹配 |
+| `unknown_table` | 624对 | 全表对匹配，用于GNN训练和真实场景 |
 
 ### `--mode` - 列编码模式
 
@@ -124,14 +125,14 @@ python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviatio
 | `arctic` | Arctic 嵌入模型 |
 | `minilm` | MiniLM - 速度快但精度略低 |
 
-### `--llm_model` - LLM 重排模型
+### `--llm_model` - LLM 重排模型（第二阶段）
 
-| 模型 | 说明 | 成本 |
-|------|------|------|
-| `ollama/qwen2.5:32b` | **推荐** - 本地运行，效果好 | 免费 |
-| `ollama/llama3:8b` | 本地运行，速度快 | 免费 |
-| `gpt-4o-mini` | OpenAI 商用模型 | 付费 |
-| `gpt-4o` | 最强但最贵 | 付费 |
+| 模型 | 说明 |
+|------|------|
+| `none` | **推荐** - 跳过LLM重排，仅SLM检索（快速） |
+| `ollama/qwen2.5:32b` | 本地LLM，效果好但慢（~10x时间） |
+| `ollama/llama3:8b` | 本地LLM，速度快 |
+| `gpt-4o-mini` | OpenAI API（付费） |
 
 ---
 
@@ -342,34 +343,32 @@ python generate_faa_summary.py --result_dir ../../results/benchmarks/faa_aviatio
 - ✅ Precision/Recall/F1 从TP/FP/FN重新计算
 - ✅ 避免了"表数量不同导致的偏差"问题
 
-### 3. Unknown Table 模式（为GNN准备）
+### 3. Unknown Table 模式（GNN多表匹配）
 
-生成所有可能的表对匹配（用于构建GNN的候选匹配边）：
+生成全表对匹配结果（624对），用于GNN训练：
 
 ```bash
 python faa_benchmark.py \
     --mode header_values_verbose_with_table \
     --embedding_model mpnet-faa-*.pth \
+    --llm_model none \
     --eval_mode unknown_table
 ```
 
-**输出**：
-- 48个源表 × 13个目标表 = 624个表对的匹配结果
-- 用于构建 GNN 异构图的候选匹配边
+**说明**：生成所有候选匹配边，包括有GT和无GT的表对，用于构建GNN异构图
 
-### 4. 使用不同的 LLM
+### 4. 切换LLM模型
 
-```powershell
-# 使用 qwen2.5:32b（更强但更慢）
-python experiments\benchmarks\faa_benchmark.py `
-    --embedding_model mpnet `
-    --llm_model ollama/qwen2.5:32b
+```bash
+# 不使用LLM（推荐，快速）
+python faa_benchmark.py --llm_model none
 
-# 使用 GPT-4o-mini（需要 OpenAI API Key）
-$env:OPENAI_API_KEY="your-api-key"
-python experiments\benchmarks\faa_benchmark.py `
-    --embedding_model mpnet `
-    --llm_model gpt-4o-mini
+# 使用本地LLM
+python faa_benchmark.py --llm_model ollama/qwen2.5:32b
+
+# 使用OpenAI（需要API Key）
+export OPENAI_API_KEY="your-key"
+python faa_benchmark.py --llm_model gpt-4o-mini
 ```
 
 ---
